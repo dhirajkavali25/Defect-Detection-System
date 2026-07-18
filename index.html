@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Crack Detection Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      color: #f9fafb;
+      background: radial-gradient(circle at top left, #ec4899, #4f46e5, #020617);
+      min-height: 100vh;
+    }
+    .overlay {
+      background: rgba(15,23,42,0.8);
+      min-height: 100vh;
+      padding: 20px 40px;
+    }
+    .header {
+      display:flex;justify-content:space-between;align-items:center;
+      margin-bottom:20px;
+    }
+    .title {
+      font-size:28px;font-weight:bold;
+      background:linear-gradient(90deg,#f97316,#22c55e);
+      -webkit-background-clip:text;
+      -webkit-text-fill-color:transparent;
+    }
+    .card-row {
+      display:flex;flex-wrap:wrap;gap:15px;margin-bottom:25px;
+    }
+    .card {
+      flex:1 1 200px;
+      padding:15px 20px;
+      border-radius:16px;
+      background:rgba(30,64,175,0.4);
+      border:1px solid rgba(148,163,184,0.4);
+      box-shadow:0 8px 20px rgba(15,23,42,0.8);
+    }
+    .card h2 { margin:0 0 5px;font-size:18px;color:#e5e7eb; }
+    .card p { margin:0;color:#9ca3af;font-size:13px; }
+    .card .value { font-size:26px;font-weight:bold;margin-top:8px; }
+    .layout {
+      display:flex;gap:20px;flex-wrap:wrap;
+    }
+    .left, .right { flex:1 1 350px; }
+    table {
+      width:100%;border-collapse:collapse;font-size:13px;
+    }
+    th,td { padding:8px 10px;border-bottom:1px solid rgba(75,85,99,0.6); }
+    th { text-align:left;color:#9ca3af;font-size:11px;text-transform:uppercase; }
+    tr:hover { background:rgba(55,65,81,0.6); }
+    .sev-Minor    { color:#22c55e; }
+    .sev-Moderate { color:#facc15; }
+    .sev-Severe   { color:#f97316; font-weight:bold; }
+  </style>
+</head>
+<body>
+<div class="overlay">
+  <div class="header">
+    <div class="title">Crack Detection Monitoring</div>
+    <button onclick="loadAll()" style="padding:8px 12px;border-radius:999px;border:none;background:#22c55e;color:white;cursor:pointer;">Refresh</button>
+  </div>
+
+  <div class="card-row">
+    <div class="card">
+      <h2>Total Images</h2><p>Processed by detector</p>
+      <div class="value" id="total-images">0</div>
+    </div>
+    <div class="card">
+      <h2>Last Detection</h2><p>Timestamp</p>
+      <div class="value" id="last-detection">-</div>
+    </div>
+  </div>
+
+  <div class="layout">
+    <div class="left">
+      <h2 style="margin-bottom:10px;">Recent Detections</h2>
+      <div style="max-height:400px;overflow:auto;background:rgba(15,23,42,0.7);border-radius:12px;padding:8px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Image</th>
+              <th>Severity</th>
+              <th>Class</th>
+              <th>Conf</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="detections-body">
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="right">
+      <h2 style="margin-bottom:10px;">Severity & Class Graphs</h2>
+      <div style="background:rgba(15,23,42,0.7);border-radius:12px;padding:10px;margin-bottom:15px;">
+        <canvas id="severityChart"></canvas>
+      </div>
+      <div style="background:rgba(15,23,42,0.7);border-radius:12px;padding:10px;">
+        <canvas id="classChart"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let severityChart, classChart;
+
+async function loadAll() {
+  const [detectionsRes, statsRes] = await Promise.all([
+    fetch('/api/detections'),
+    fetch('/api/stats')
+  ]);
+  const detectionsData = (await detectionsRes.json()).data || [];
+  const stats = (await statsRes.json()).data || {};
+
+  // cards
+  document.getElementById('total-images').textContent = stats.total_images ?? 0;
+  document.getElementById('last-detection').textContent = stats.last_detection ?? '-';
+
+  // table (flatten each record’s detections)
+  const tbody = document.getElementById('detections-body');
+  const rows = [];
+  detectionsData.slice(-50).reverse().forEach(rec => {
+    const ts = new Date(rec.timestamp).toLocaleString();
+    (rec.detections || []).forEach(d => {
+      rows.push(`
+        <tr>
+          <td>${rec.image_name || '-'}</td>
+          <td class="sev-${d.severity}">${d.severity}</td>
+          <td>${d.class_name}</td>
+          <td>${d.confidence.toFixed(2)}</td>
+          <td>${ts}</td>
+        </tr>
+      `);
+    });
+  });
+  tbody.innerHTML = rows.join('') || '<tr><td colspan="5">No data yet</td></tr>';
+
+  // charts
+  const sevLabels = Object.keys(stats.by_severity || {});
+  const sevVals   = Object.values(stats.by_severity || {});
+  const classLabels = Object.keys(stats.by_class || {});
+  const classVals   = Object.values(stats.by_class || {});
+
+  const sevCtx = document.getElementById('severityChart').getContext('2d');
+  const clsCtx = document.getElementById('classChart').getContext('2d');
+
+  if (severityChart) severityChart.destroy();
+  if (classChart) classChart.destroy();
+
+  severityChart = new Chart(sevCtx, {
+    type: 'doughnut',
+    data: {
+      labels: sevLabels,
+      datasets: [{ data: sevVals, backgroundColor: ['#22c55e','#facc15','#f97316','#ef4444'] }]
+    },
+    options: { plugins:{legend:{labels:{color:'#e5e7eb'}}} }
+  });
+
+  classChart = new Chart(clsCtx, {
+    type: 'bar',
+    data: {
+      labels: classLabels,
+      datasets: [{ data: classVals, backgroundColor: '#60a5fa' }]
+    },
+    options: {
+      plugins:{legend:{display:false}},
+      scales:{
+        x:{ticks:{color:'#e5e7eb'}},
+        y:{ticks:{color:'#e5e7eb'},beginAtZero:true}
+      }
+    }
+  });
+}
+
+loadAll();
+setInterval(loadAll, 15000);  // auto‑refresh
+</script>
+</body>
+</html> 
